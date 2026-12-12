@@ -39,8 +39,7 @@ reference, and the comparison bandwidth defaults to half its sample rate.
 `--midi phrase.mid` plays a phrase instead of
 one note. You can run `massive-match search --help` for every option.
 
-Each search writes an HTML report with audition audio (to `runs/` in the data folder). Renders
-are cached so repeating a search doesn't use any more storage. The cache is cleared when the
+Renders are cached so repeating a search doesn't use any more storage. The cache is cleared when the
 reference file is changed.
 
 ## Configuration
