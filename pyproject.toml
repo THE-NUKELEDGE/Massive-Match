@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "massive-match"
+version = "2.0.0"
+description = "Render presets headlessly and rank them against a recording."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "dawdreamer==0.9.0",
+    "numpy>=2",
+    "scipy>=1.14",
+    "soundfile>=0.12",
+    "mido>=1.3",
+    "pefile>=2023.2.7",
+]
+
+[project.scripts]
+massive-match = "massive_match.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["massive_match*"]
+
+[tool.setuptools.package-data]
+massive_match = ["resources/*.fxb"]
