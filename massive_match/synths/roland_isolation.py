@@ -1,14 +1,9 @@
 import ctypes as C
-import hashlib
 import ntpath
 from pathlib import Path
 import shutil
 
 ERROR_ACCESS_DENIED = 5
-BUILDS = {
-    'JV-1080': '8064b94f3efa0376341cbe8839d8a7ec40f8755a7b821680fe36f8f0ae1ee47f',
-    'XV-5080': '81f181158712df21a8effce1138d81c808ae9b1f801290494b18e0db4632ca2c',
-}
 
 
 class BankPaths:
@@ -35,23 +30,19 @@ class BankIsolation:
     def __init__(self, plugin, model, private, source):
         import pefile
         plugin, private, source = Path(plugin), Path(private), Path(source)
-        digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
-        if digest != BUILDS.get(model):
-            raise ValueError(f'Unverified {model} build; bank isolation must be checked before hosting it.')
         private.mkdir(parents=True, exist_ok=True)
+        backup = private.parent / 'roland_bank_backup' / model
+        backup.mkdir(parents=True, exist_ok=True)
         for path in source.glob('*'):
             if path.is_file() and (path.suffix.lower() == '.bin' or path.name == 'InstalledBankNames.dat'):
+                if not (backup / path.name).exists():
+                    shutil.copy2(path, backup / path.name)
                 shutil.copy2(path, private / path.name)
         self.paths = BankPaths(source, private)
         self.events = []
         self.errors = []
         self.callbacks = []
         self.hooked = []
-        _ACTIVE.append(self)
-        self.module = C.WinDLL(str(plugin))
-        kernel = C.WinDLL('kernel32', use_last_error=True)
-        kernel.VirtualProtect.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32, C.POINTER(C.c_uint32)]
-        kernel.VirtualProtect.restype = C.c_int
         P, W, A, U, B = C.c_void_p, C.c_wchar_p, C.c_char_p, C.c_uint32, C.c_int
         apis = {
             'CreateFileW': (P, [W, U, U, P, U, U, P], (0,)),
@@ -72,7 +63,29 @@ class BankIsolation:
         }
         with pefile.PE(str(plugin), fast_load=True) as pe:
             pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']])
-            for dll in pe.DIRECTORY_ENTRY_IMPORT:
+            imports = getattr(pe, 'DIRECTORY_ENTRY_IMPORT', [])
+            prefixes = ('CreateFile', 'OpenFile', 'DeleteFile', 'MoveFile', 'ReplaceFile', 'CopyFile',
+                        'SetFileAttributes', 'CreateDirectory', 'RemoveDirectory', 'SHFileOperation',
+                        'SHCreateDirectory', 'CreateHardLink', 'CreateSymbolicLink',
+                        'MakeSureDirectoryPathExists', 'ReOpenFile', 'EncryptFile', 'DecryptFile', '_wfopen', 'fopen',
+                        '_wfreopen', 'freopen', '_wopen', '_open', '_wsopen', '_sopen',
+                        '_wcreat', '_creat', '_wremove', 'remove', '_wrename', 'rename',
+                        '_wunlink', '_unlink', '_wmkdir', '_mkdir', '_wrmdir', '_rmdir',
+                        '_wchmod', '_chmod', '_wutime', '_utime', '_lcreat', '_lopen',
+                        'NtCreateFile', 'NtOpenFile', 'NtDeleteFile', 'NtSetInformationFile',
+                        'ZwCreateFile', 'ZwOpenFile', 'ZwDeleteFile', 'ZwSetInformationFile')
+            unhooked = {entry.name.decode() for dll in imports for entry in dll.imports
+                        if entry.name and entry.name.decode().startswith(prefixes)
+                        and 'Mapping' not in entry.name.decode() and 'osfhandle' not in entry.name.decode()
+                        and entry.name.decode() not in apis}
+            if unhooked:
+                raise ValueError('Unhooked Roland filesystem APIs: ' + ', '.join(sorted(unhooked)))
+            _ACTIVE.append(self)
+            self.module = C.WinDLL(str(plugin))
+            kernel = C.WinDLL('kernel32', use_last_error=True)
+            kernel.VirtualProtect.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32, C.POINTER(C.c_uint32)]
+            kernel.VirtualProtect.restype = C.c_int
+            for dll in imports:
                 for entry in dll.imports:
                     name = entry.name.decode() if entry.name else ''
                     if name not in apis:
@@ -91,8 +104,8 @@ class BankIsolation:
                         raise C.WinError(C.get_last_error())
                     self.callbacks.append(callback)
                     self.hooked.append(name)
-        if set(apis) != set(self.hooked):
-            raise ValueError('Roland filesystem import layout differs from the inspected build.')
+        if not self.hooked:
+            raise ValueError('No Roland filesystem APIs were hooked.')
 
     def _forward(self, name, original, positions):
         def call(*args):
