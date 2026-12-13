@@ -46,6 +46,8 @@ class BankIsolation:
         P, W, A, U, B = C.c_void_p, C.c_wchar_p, C.c_char_p, C.c_uint32, C.c_int
         apis = {
             'CreateFileW': (P, [W, U, U, P, U, U, P], (0,)),
+            'CreateFileA': (P, [A, U, U, P, U, U, P], (0,)),
+            'DeleteFileA': (B, [A], (0,)),
             'GetFileAttributesW': (U, [W], (0,)),
             'GetFileAttributesA': (U, [A], (0,)),
             'GetFileAttributesExW': (B, [W, B, P], (0,)),
