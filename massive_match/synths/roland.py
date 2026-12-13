@@ -151,6 +151,12 @@ class RolandNativeRenderer(PluginRenderer):
         self.component = self.state.component()
         if len(self.component) < 4 or (len(self.component) - 4) % 8:
             raise ValueError('Unsupported Roland component state.')
+        keys = [key for key, _ in struct.iter_unpack('>II', self.component[4:])]
+        fields = {field[0] for field in self.layout.fields}
+        if len(fields & set(keys)) < .9 * len(fields):
+            raise ValueError(f'Unsupported Roland state layout: {len(fields & set(keys))}/{len(fields)} fields, '
+                             f'{len(self.component)} bytes, head {self.component[:4].hex()}, '
+                             f'keys {[hex(key) for key in keys[:8]]}')
 
     def close(self):
         super().close()
@@ -164,7 +170,7 @@ class RolandNativeRenderer(PluginRenderer):
             for key, value in struct.iter_unpack('>II', self.component[4:]))
         self.plugin.clear_midi()
         self.load_state(self.state.with_component(component))
-        winutil.pump_messages(.02)
+        winutil.pump_messages(.5)
         return self.play(), core.sha(data)
 
 
