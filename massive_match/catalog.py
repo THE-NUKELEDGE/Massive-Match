@@ -19,7 +19,7 @@ def _code_version():
     return core.sha(b''.join(path.read_bytes() for path in sources))
 
 
-def discover(backend, roots=None, cache_dir=None):
+def discover(backend, roots=None, cache_dir=None, progress=None):
     from .synths import Preset
     roots = sorted({str(p.expanduser().resolve()) for p in backend.roots(roots)}, key=str.casefold)
     identity = {'synth': backend.name, 'roots': roots}
@@ -37,7 +37,11 @@ def discover(backend, roots=None, cache_dir=None):
                     for record in records]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    presets = backend.discover(roots)
+    backend.progress = progress
+    try:
+        presets = backend.discover(roots)
+    finally:
+        backend.progress = None
     if _manifest(backend, roots) != m:
         return presets
     records = [dict(asdict(p), payload=p.payload.hex()) for p in presets]

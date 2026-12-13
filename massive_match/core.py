@@ -313,7 +313,9 @@ def search(reference, spec: RenderSpec, synth='massive', *, roots=None, library=
         t2 = midi_notes(spec)[1]
         if t2 < t + 0.1:
             spec = replace(spec, tail=round(spec.tail + t + 0.1 - t2, 4))
-    presets = [p for p in synths.select_presets(discover(backend, roots), library, category)
+    def catalog_progress(done, total, name):
+        emit('catalog', synth=backend.label, done=done, total=total, preset=name)
+    presets = [p for p in synths.select_presets(discover(backend, roots, progress=catalog_progress), library, category)
                if name_filter.casefold() in p.name.casefold()]
     if backend.discovery_stats:
         emit('discovery', synth=backend.name, counts=backend.discovery_stats)

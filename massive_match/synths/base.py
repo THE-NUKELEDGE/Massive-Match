@@ -67,6 +67,7 @@ class Backend:
     version = ''
     workers = 4
     discovery_stats: dict = {}
+    progress = None
 
     def __init__(self):
         self.options = {}

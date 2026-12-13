@@ -3,10 +3,12 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+import queue
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -51,6 +53,7 @@ class TritonBackend(Backend):
     version = 'triton-program-combi-v1'
     workers = 2
     combi_template = config.RESOURCES / 'EmptyCombiState.fxb'
+    SCAN_STALL = 180
 
     def library_roots(self):
         return [self.plugin]
@@ -60,12 +63,23 @@ class TritonBackend(Backend):
             return []
         with tempfile.TemporaryDirectory(prefix='massive-match-triton-catalog-') as temp:
             output = Path(temp) / 'catalog.json'
-            result = subprocess.run([sys.executable, '-m', __name__, str(self.plugin), str(output)],
-                                    cwd=str(config.PACKAGE.parent), capture_output=True, text=True,
-                                    stdin=subprocess.DEVNULL, timeout=600, creationflags=winutil.NO_WINDOW,
-                                    startupinfo=winutil.quiet_startupinfo())
-            if result.returncode or not output.exists():
-                raise RuntimeError('TRITON catalog failed: ' + (result.stderr or result.stdout)[-2000:])
+            log = Path(temp) / 'catalog.log'
+            with log.open('w+', encoding='utf-8', errors='replace') as errors:
+                process = subprocess.Popen([sys.executable, '-m', __name__, str(self.plugin), str(output)],
+                                           cwd=str(config.PACKAGE.parent), stdout=subprocess.PIPE, stderr=errors,
+                                           stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
+                                           creationflags=winutil.NO_WINDOW, startupinfo=winutil.quiet_startupinfo())
+                try:
+                    self.follow_scan(process)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
+                    process.stdout.close()
+                    errors.seek(0)
+                    message = errors.read()[-2000:]
+            if process.returncode or not output.exists():
+                raise RuntimeError(f'TRITON catalog failed (exit code {process.returncode}): {message}')
             records = json.loads(output.read_text(encoding='utf-8'))
         presets = []
         for r in records:
@@ -75,6 +89,23 @@ class TritonBackend(Backend):
                                   library=library, categories=(r['category'],)))
         self.discovery_stats = mode_counts(presets)
         return sorted(unique(presets), key=lambda p: len(p.payload))
+
+    def follow_scan(self, process):
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(line) for line in process.stdout] + [lines.put(None)],
+                         daemon=True).start()
+        while True:
+            try:
+                line = lines.get(timeout=self.SCAN_STALL)
+            except queue.Empty:
+                raise RuntimeError(f'TRITON catalog stopped responding (no progress for {self.SCAN_STALL} s).') from None
+            if line is None:
+                return
+            if SCAN_MARK not in line:
+                continue
+            done, total, name = (line.split(SCAN_MARK, 1)[1].strip().split(' ', 2) + [''])[:3]
+            if self.progress and done.isdigit() and total.isdigit():
+                self.progress(int(done), int(total), name)
 
     def open(self, spec):
         return TritonRenderer(spec, self.plugin)
@@ -121,12 +152,58 @@ class TritonRenderer(KorgRenderer):
         return self.play(), core.sha(preset.payload)
 
 
+SCAN_MARK = '@massive-match-progress'
+
+
 def scan_triton(plugin, output):
+    banks = [(0, i, f'INT-{chr(65 + i)}') for i in range(4)]
+    banks += [(0, i + 8, f'EXB-{chr(65 + i)}') for i in range(9)]
+    total = 128 * (2 * len(banks) + 1)
+    print(SCAN_MARK, 0, total, flush=True)
+    data = Path(plugin).read_bytes()
+    signatures = (b'Noisy Stabber   \0\0\0\0\0\x0a',
+                  b'Romance Layers  \0\0\0\0\0\0',
+                  b'Keyboard        \0\0Organ           \0\0Bell/Mallet     \0\0')
+    records = []
+    try:
+        if any(data.count(signature) != 1 for signature in signatures):
+            raise ValueError('Unrecognized TRITON factory tables.')
+        program_start, combi_start, category_start = map(data.index, signatures)
+
+        def label(raw):
+            text, separator, padding = raw.partition(b'\0')
+            if (len(raw) != 18 or not separator or padding.strip(b'\0') or not text.strip()
+                    or any(byte < 32 or byte > 126 for byte in text)):
+                raise ValueError('Invalid TRITON factory label.')
+            return text.decode('ascii').strip()
+
+        categories = [label(data[category_start + i * 18:category_start + (i + 1) * 18])
+                      for i in range(32)]
+        for combination, start in ((False, program_start), (True, combi_start)):
+            for msb, lsb, bank in banks + ([] if combination else [(121, 0, 'G')]):
+                if msb == 121:
+                    index = 5
+                else:
+                    index = lsb if lsb < 4 else lsb - 8 + (5 if combination else 16)
+                for program in range(128):
+                    offset = start + (index * 128 + program) * 22
+                    row = data[offset:offset + 22]
+                    if (len(row) != 22 or row[18:21] != bytes((msb, lsb, program)) or row[21] >= 16):
+                        raise ValueError('Invalid TRITON factory address/category.')
+                    records.append(dict(name=label(row[:18]), bank=bank,
+                                        category=categories[16 * combination + row[21]],
+                                        address=[msb, lsb, program] + ([1] if combination else [])))
+    except ValueError:
+        records = []
+    if records:
+        for done, record in enumerate(records, 1):
+            print(SCAN_MARK, done, total, record['name'], flush=True)
+        Path(output).write_text(json.dumps(records), encoding='utf-8')
+        return
+
     renderer = TritonRenderer(core.RenderSpec(), plugin)
     records = []
     try:
-        banks = [(0, i, f'INT-{chr(65 + i)}') for i in range(4)]
-        banks += [(0, i + 8, f'EXB-{chr(65 + i)}') for i in range(9)]
         for combination in (False, True):
             renderer.use_mode(combination)
             for msb, lsb, bank in banks + ([] if combination else [(121, 0, 'G')]):
@@ -138,6 +215,7 @@ def scan_triton(plugin, output):
                         raise ValueError(f'TRITON rejected bank/program {msb}/{lsb}/{program}: {info}')
                     records.append(dict(name=info['name'].strip(), bank=bank, category=info['category'].strip(),
                                         address=[msb, lsb, program] + ([1] if combination else [])))
+                    print(SCAN_MARK, len(records), total, records[-1]['name'], flush=True)
         Path(output).write_text(json.dumps(records), encoding='utf-8')
     finally:
         renderer.close()
@@ -470,4 +548,5 @@ class WavestationRenderer(KorgRenderer):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     scan_triton(Path(sys.argv[1]), sys.argv[2])

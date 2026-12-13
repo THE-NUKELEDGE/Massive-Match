@@ -91,16 +91,28 @@ def parser():
 class Progress:
     def __init__(self):
         self.shown = False
+        self.cataloging = False
+
+    def bar(self, details):
+        filled = 30 * details['done'] // max(details['total'], 1)
+        line = f"\r[{'#' * filled}{'.' * (30 - filled)}] {details['done']}/{details['total']} {details['preset'][:40]}"
+        sys.stderr.write(line.ljust(100)[:120])
+        sys.stderr.flush()
+        self.shown = True
 
     def __call__(self, name, **details):
-        if name in ('progress', 'error'):
-            filled = 30 * details['done'] // details['total']
-            line = f"\r[{'#' * filled}{'.' * (30 - filled)}] {details['done']}/{details['total']} {details['preset'][:40]}"
+        if name == 'catalog':
+            if not self.cataloging:
+                self.cataloging = True
+                print(f"Building the {details['synth']} preset catalog. This happens once and can take "
+                      f"10 minutes or more.", file=sys.stderr)
+            self.bar(details)
+            if details['done'] >= details['total']:
+                self.end()
+        elif name in ('progress', 'error'):
             if name == 'error':
-                line = f"\r  skipped {details['preset']}: {details['error']}\n" + line
-            sys.stderr.write(line.ljust(100)[:120])
-            sys.stderr.flush()
-            self.shown = True
+                sys.stderr.write(f"\r  skipped {details['preset']}: {details['error']}".ljust(100) + '\n')
+            self.bar(details)
         elif name == 'start':
             print(f"{details['synth']}: {details['total']:,} presets, {details['workers']} worker(s)", file=sys.stderr)
         elif name == 'cache' and details.get('cleared'):
@@ -152,7 +164,13 @@ def presets_for(args):
     from .catalog import discover
     from .synths import select_presets
     backend = backend_for(args, require=False)
-    presets = select_presets(discover(backend, roots_for(args, backend)), args.library, args.category)
+    progress = Progress()
+    try:
+        presets = discover(backend, roots_for(args, backend), progress=lambda done, total, name: progress(
+            'catalog', synth=backend.label, done=done, total=total, preset=name))
+    finally:
+        progress.end()
+    presets = select_presets(presets, args.library, args.category)
     return [p for p in presets if args.filter.casefold() in p.name.casefold()]
 
 
